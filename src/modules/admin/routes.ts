@@ -22,6 +22,7 @@ import {
   adminCreateBranchSchema,
   adminCreateHeadlineSchema,
   adminCreateInventoryItemSchema,
+  adminCreateMaintenanceTicketSchema,
   adminCreateNotificationSchema,
   adminCreateVoucherBatchSchema,
   adminCreateVoucherSchema,
@@ -1420,6 +1421,24 @@ export async function adminRoutes(app: FastifyInstance) {
       const result = await adminOperationsService.listMaintenanceTickets(request.query);
       reply.header("X-Total-Count", result.total);
       return result.items;
+    }
+  );
+
+  server.post(
+    "/maintenance/tickets",
+    {
+      ...baseAdmin,
+      schema: {
+        tags: ["Admin Maintenance"],
+        summary: "Create a machine maintenance ticket",
+        security,
+        body: adminCreateMaintenanceTicketSchema,
+        response: { 201: adminMaintenanceTicketDtoSchema },
+      },
+    },
+    async (request, reply) => {
+      const ticket = await adminOperationsService.createMaintenanceTicket(request.user!, request.body, meta(request));
+      return reply.status(201).send(ticket);
     }
   );
 

@@ -16,6 +16,8 @@ import { payments } from "../../platform/db/schema/payments.js";
 import { customers } from "../../platform/db/schema/customers.js";
 import { loyaltyLedger } from "../../platform/db/schema/loyalty.js";
 import { inventoryItems } from "../../platform/db/schema/operations.js";
+import { branchMachines } from "../../platform/db/schema/catalog.js";
+import { maintenanceTickets } from "../../platform/db/schema/maintenance.js";
 import { auditLogs } from "../../platform/db/schema/infrastructure.js";
 import { buildApp } from "../../app.js";
 import { stationService } from "../station/service.js";
@@ -92,6 +94,7 @@ describe("access control", () => {
     ["GET", "/orders"],
     ["GET", "/customers"],
     ["GET", "/services"],
+    ["GET", "/maintenance/tickets"],
   ];
 
   it("401 without a token or with a bad one", async () => {
@@ -106,6 +109,11 @@ describe("access control", () => {
       for (const [m, u] of sample.slice(1)) expect((await call(m, u, undefined, as(who))).statusCode).toBe(403);
       expect((await call("POST", "/branches", { name: "x" }, as(who))).statusCode).toBe(403);
       expect((await call("DELETE", `/orders/${f.customerId}`, undefined, as(who))).statusCode).toBe(403);
+      expect((await call("POST", "/maintenance/tickets", {
+        branchId: f.branchId,
+        machineId: "00000000-0000-4000-8000-000000000000",
+        faultTypes: ["Not spinning"],
+      }, as(who))).statusCode).toBe(403);
     }
   });
 
@@ -181,6 +189,60 @@ describe("deleting orders", () => {
     expect(res.statusCode).toBe(409);
     expect((await orderRow(o.id)).deletedAt).toBeNull();
     expect(await db.select().from(payments).where(eq(payments.orderId, o.id))).toHaveLength(1);
+  });
+});
+
+describe("admin maintenance tickets", () => {
+  it("creates an audited ticket using machine data from the branch, and rejects a mismatched branch", async () => {
+    const [machine] = await db
+      .insert(branchMachines)
+      .values({
+        branchId: f.branchId,
+        name: "Washer A",
+        displayName: "Large Washer",
+        serialNumber: "W-100",
+        otherDetails: "Front loader",
+        washPricePesewas: 5000n,
+      })
+      .returning({ id: branchMachines.id });
+
+    const response = await call("POST", "/maintenance/tickets", {
+      branchId: f.branchId,
+      machineId: machine!.id,
+      faultTypes: ["Not spinning", "Not spinning"],
+      description: "Drum will not turn",
+    });
+
+    expect(response.statusCode).toBe(201);
+    const ticket = response.json();
+    expect(ticket).toMatchObject({
+      branchId: f.branchId,
+      machineId: machine!.id,
+      machineName: "Washer A",
+      displayName: "Large Washer",
+      faultTypes: ["Not spinning"],
+      description: "Drum will not turn",
+      status: "open",
+      reportedBy: "Test Admin",
+    });
+    expect(ticket.branchName).toBeTruthy();
+
+    const stored = (await db.select().from(maintenanceTickets).where(eq(maintenanceTickets.id, ticket.id)))[0]!;
+    expect(stored.reportedByName).toBe("Test Admin");
+    expect(stored.reportedByAttendantId).toBeNull();
+    expect((await db.select().from(auditLogs).where(eq(auditLogs.entityId, ticket.id))).map((entry) => entry.action))
+      .toContain("maintenance.ticket_created");
+
+    expect((await call("POST", "/maintenance/tickets", {
+      branchId: "00000000-0000-4000-8000-000000000000",
+      machineId: machine!.id,
+      faultTypes: ["Not spinning"],
+    })).statusCode).toBe(404);
+    expect((await call("POST", "/maintenance/tickets", {
+      branchId: f.branchId,
+      machineId: machine!.id,
+      faultTypes: [],
+    })).statusCode).toBe(400);
   });
 });
 

@@ -2,6 +2,8 @@ import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-
 import { db } from "../../platform/db/index.js";
 import { inventoryItems, notifications } from "../../platform/db/schema/operations.js";
 import { maintenanceTickets, headlines } from "../../platform/db/schema/maintenance.js";
+import { branchMachines } from "../../platform/db/schema/catalog.js";
+import { admins } from "../../platform/db/schema/staff.js";
 import { systemSettings, auditLogs } from "../../platform/db/schema/infrastructure.js";
 import { branches } from "../../platform/db/schema/branches.js";
 import { BadRequestError, NotFoundError } from "../../platform/errors/index.js";
@@ -240,6 +242,79 @@ export const adminOperationsService = {
   },
 
   // --- Maintenance Tickets ---
+  async createMaintenanceTicket(
+    actor: AuthenticatedUser,
+    input: { branchId: string; machineId: string; faultTypes: string[]; description?: string },
+    meta?: RequestMeta
+  ) {
+    const [admin] = actor.staffId
+      ? await db.select({ name: admins.name }).from(admins).where(eq(admins.id, actor.staffId)).limit(1)
+      : [];
+    if (!admin) throw new NotFoundError("Admin account not found", "ADMIN_NOT_FOUND");
+
+    return db.transaction(async (tx) => {
+      const [machineRow] = await tx
+        .select({ machine: branchMachines, branchName: branches.name })
+        .from(branchMachines)
+        .innerJoin(branches, eq(branches.id, branchMachines.branchId))
+        .where(
+          and(
+            eq(branchMachines.id, input.machineId),
+            eq(branchMachines.branchId, input.branchId),
+            isNull(branchMachines.deletedAt),
+            isNull(branches.deletedAt)
+          )
+        )
+        .limit(1);
+      if (!machineRow) throw new NotFoundError("Machine not found at this branch", "MACHINE_NOT_FOUND");
+
+      const faultTypes = [...new Set(input.faultTypes)].sort();
+      const now = new Date();
+      const [ticket] = await tx
+        .insert(maintenanceTickets)
+        .values({
+          branchId: input.branchId,
+          machineId: machineRow.machine.id,
+          machineName: machineRow.machine.name,
+          displayName: machineRow.machine.displayName,
+          serialNumber: machineRow.machine.serialNumber,
+          otherDetails: machineRow.machine.otherDetails,
+          faultTypes,
+          description: input.description || null,
+          reportedByName: admin.name,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      await writeAudit(tx, actor, "maintenance.ticket_created", "maintenance_ticket", ticket!.id, {
+        branchId: input.branchId,
+        machineName: machineRow.machine.name,
+        faultTypes,
+      }, meta);
+
+      return {
+        id: ticket!.id,
+        _id: ticket!.id,
+        branchId: ticket!.branchId,
+        branchName: machineRow.branchName,
+        machineId: ticket!.machineId,
+        machineName: ticket!.machineName,
+        displayName: ticket!.displayName,
+        serialNumber: ticket!.serialNumber,
+        otherDetails: ticket!.otherDetails,
+        faultTypes: ticket!.faultTypes,
+        description: ticket!.description,
+        status: ticket!.status,
+        reportedAt: ticket!.reportedAt.toISOString(),
+        reportedBy: admin.name,
+        fixedAt: null,
+        fixedBy: null,
+        createdAt: ticket!.createdAt.toISOString(),
+      };
+    });
+  },
+
   async listMaintenanceTickets(query?: { branchId?: string; status?: string; limit?: number; offset?: number }) {
     const conditions = [isNull(maintenanceTickets.deletedAt)];
     if (query?.branchId) {

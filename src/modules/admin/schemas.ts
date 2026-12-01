@@ -747,6 +747,16 @@ export const adminMaintenanceTicketDtoSchema = z.object({
   createdAt: z.string(),
 });
 
+export const adminCreateMaintenanceTicketSchema = z.object({
+  branchId: z.string().uuid(),
+  machineId: z.string().uuid(),
+  faultTypes: z.array(z.string().trim().min(1).max(64)).max(10),
+  description: z.string().trim().max(1000).optional(),
+}).refine((ticket) => ticket.faultTypes.length > 0 || Boolean(ticket.description), {
+  message: "Select an issue type or describe the problem",
+  path: ["faultTypes"],
+});
+
 export const adminNotificationDtoSchema = z.object({
   id: z.string().uuid(),
   _id: z.string(),
