@@ -8,6 +8,13 @@ import { subscriptionService } from "./service.js";
 import { subscriptionPromoImagesService } from "./promo-images.service.js";
 import {
   adminSubscriptionPlanSchema,
+  adminSubscriptionAdjustLoadsSchema,
+  adminSubscriptionCancelSchema,
+  adminSubscriptionDetailSchema,
+  adminSubscriptionGrantSchema,
+  adminSubscriptionRowSchema,
+  adminSubscriptionSearchQuerySchema,
+  adminSubscriptionStatsQuerySchema,
   buySubscriptionResponseSchema,
   buySubscriptionSchema,
   guestBuySubscriptionSchema,
@@ -349,6 +356,110 @@ export async function adminSubscriptionRoutes(app: FastifyInstance) {
       reply.header("X-Total-Count", result.total);
       return result.items;
     }
+  );
+
+  server.get(
+    "/subscriptions/stats",
+    {
+      ...adminBase,
+      schema: {
+        tags: ["Admin Subscriptions"],
+        summary: "Get subscription sales and usage statistics",
+        security: bearerSecurity,
+        querystring: adminSubscriptionStatsQuerySchema,
+        response: { 200: z.object({
+          totalSold: z.number(),
+          activeCount: z.number(),
+          onlineRevenue: z.number(),
+          loadsRedeemed: z.number(),
+        }) },
+      },
+    },
+    async (request) => subscriptionService.adminStats(request.user!.staffId ?? "", request.query)
+  );
+
+  server.get(
+    "/subscriptions",
+    {
+      ...adminBase,
+      schema: {
+        tags: ["Admin Subscriptions"],
+        summary: "Search and filter customer subscriptions",
+        security: bearerSecurity,
+        querystring: adminSubscriptionSearchQuerySchema,
+        response: { 200: z.array(adminSubscriptionRowSchema) },
+      },
+    },
+    async (request, reply) => {
+      const result = await subscriptionService.adminListSubscriptions(request.user!.staffId ?? "", request.query);
+      reply.header("X-Total-Count", result.total);
+      return result.items;
+    }
+  );
+
+  server.get(
+    "/subscriptions/:id",
+    {
+      ...adminBase,
+      schema: {
+        tags: ["Admin Subscriptions"],
+        summary: "Get subscription details and usage history",
+        security: bearerSecurity,
+        params: idParam,
+        response: { 200: adminSubscriptionDetailSchema },
+      },
+    },
+    async (request) => subscriptionService.adminGetSubscription(request.user!.staffId ?? "", request.params.id)
+  );
+
+  server.post(
+    "/subscriptions/grant",
+    {
+      ...adminBase,
+      schema: {
+        tags: ["Admin Subscriptions"],
+        summary: "Grant a subscription paid for at the counter",
+        security: bearerSecurity,
+        body: adminSubscriptionGrantSchema,
+        response: { 201: z.object({ success: z.boolean(), id: z.string().uuid(), code: z.string() }) },
+      },
+    },
+    async (request, reply) =>
+      reply.status(201).send(await subscriptionService.adminGrant(request.user!.staffId ?? "", request.body, meta(request)))
+  );
+
+  server.patch(
+    "/subscriptions/:id/loads",
+    {
+      ...adminBase,
+      schema: {
+        tags: ["Admin Subscriptions"],
+        summary: "Adjust a customer's subscription loads",
+        security: bearerSecurity,
+        params: idParam,
+        body: adminSubscriptionAdjustLoadsSchema,
+        response: { 200: z.object({ success: z.boolean(), loadsTotal: z.number(), loadsRemaining: z.number() }) },
+      },
+    },
+    async (request) =>
+      subscriptionService.adminAdjustLoads(request.user!.staffId ?? "", request.params.id, request.body, meta(request))
+  );
+
+  server.post(
+    "/subscriptions/:id/cancel",
+    {
+      ...adminBase,
+      schema: {
+        tags: ["Admin Subscriptions"],
+        summary: "Cancel a customer subscription",
+        security: bearerSecurity,
+        params: idParam,
+        body: adminSubscriptionCancelSchema,
+        response: { 200: subscriptionSuccessSchema },
+      },
+    },
+    async (request) =>
+      subscriptionService.adminCancel(request.user!.staffId ?? "", request.params.id, request.body.reason, meta(request))
   );
 
   server.delete(

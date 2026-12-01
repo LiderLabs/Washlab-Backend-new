@@ -37,6 +37,55 @@ function generateVoucherCode(): string {
 
 export const adminLoyaltyService = {
   // --- Loyalty Points & Ledger ---
+  async listLoyaltyCustomers(query?: { search?: string; limit?: number; offset?: number }) {
+    const conditions = [isNull(customers.deletedAt)];
+    if (query?.search) {
+      const search = `%${query.search.trim()}%`;
+      conditions.push(or(ilike(customers.name, search), ilike(customers.phoneNumber, search), ilike(customers.email, search))!);
+    }
+
+    const limit = query?.limit ?? 50;
+    const offset = query?.offset ?? 0;
+    const where = and(...conditions);
+    const [rows, countRows] = await Promise.all([
+      db
+        .select({
+          id: customers.id,
+          name: customers.name,
+          phoneNumber: customers.phoneNumber,
+          email: customers.email,
+          points: customers.loyaltyPoints,
+          totalEarned: sql<string>`coalesce(sum(case when ${loyaltyLedger.pointsDelta} > 0 then ${loyaltyLedger.pointsDelta} else 0 end), 0)::text`,
+          totalRedeemed: sql<string>`coalesce(sum(case when ${loyaltyLedger.pointsDelta} < 0 then abs(${loyaltyLedger.pointsDelta}) else 0 end), 0)::text`,
+          lastEarnedAt: sql<Date | null>`max(case when ${loyaltyLedger.pointsDelta} > 0 then ${loyaltyLedger.createdAt} end)`,
+        })
+        .from(customers)
+        .leftJoin(loyaltyLedger, eq(loyaltyLedger.customerId, customers.id))
+        .where(where)
+        .groupBy(customers.id)
+        .orderBy(desc(customers.loyaltyPoints), asc(customers.name))
+        .limit(limit)
+        .offset(offset),
+      db.select({ count: sql<number>`count(*)::int` }).from(customers).where(where),
+    ]);
+
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        _id: row.id,
+        customerId: row.id,
+        name: row.name,
+        phoneNumber: row.phoneNumber,
+        email: row.email,
+        points: row.points,
+        totalEarned: Number(row.totalEarned),
+        totalRedeemed: Number(row.totalRedeemed),
+        lastEarnedAt: row.lastEarnedAt?.toISOString() ?? null,
+      })),
+      total: countRows[0]?.count ?? 0,
+    };
+  },
+
   async getLoyaltyStats() {
     const [totalCust] = await db
       .select({

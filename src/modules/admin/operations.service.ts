@@ -534,6 +534,16 @@ export const adminOperationsService = {
     return { success: true };
   },
 
+  async markNotificationRead(id: string) {
+    const [notification] = await db
+      .update(notifications)
+      .set({ isRead: true, readAt: new Date() })
+      .where(eq(notifications.id, id))
+      .returning({ id: notifications.id });
+    if (!notification) throw new NotFoundError("Notification not found", "NOTIFICATION_NOT_FOUND");
+    return { success: true, id: notification.id };
+  },
+
   async deleteNotification(actor: AuthenticatedUser, id: string, meta?: RequestMeta) {
     await db.delete(notifications).where(eq(notifications.id, id));
     return { success: true, id };

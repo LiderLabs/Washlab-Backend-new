@@ -591,6 +591,25 @@ export const adminLoyaltyStatsDtoSchema = z.object({
   ),
 });
 
+export const adminLoyaltyCustomerDtoSchema = z.object({
+  id: z.string().uuid(),
+  _id: z.string(),
+  customerId: z.string().uuid(),
+  name: z.string(),
+  phoneNumber: z.string(),
+  email: z.string().nullable(),
+  points: z.number(),
+  totalEarned: z.number(),
+  totalRedeemed: z.number(),
+  lastEarnedAt: z.string().nullable(),
+});
+
+export const adminLoyaltyCustomersQuerySchema = z.object({
+  search: z.string().trim().optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
 export const adminLoyaltyTransactionDtoSchema = z.object({
   id: z.string().uuid(),
   _id: z.string(),

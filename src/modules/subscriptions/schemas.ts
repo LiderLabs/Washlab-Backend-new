@@ -49,6 +49,60 @@ export const paginationQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
+export const adminSubscriptionStatsQuerySchema = z.object({
+  branchId: uuid.optional(),
+  startDate: z.coerce.number().int().optional(),
+  endDate: z.coerce.number().int().optional(),
+});
+
+export const adminSubscriptionSearchQuerySchema = paginationQuerySchema.extend({
+  branchId: uuid.optional(),
+  planId: uuid.optional(),
+  status: z.enum(["active", "expired", "exhausted", "cancelled", "pending_payment"]).optional(),
+  search: z.string().trim().optional(),
+  startDate: z.coerce.number().int().optional(),
+  endDate: z.coerce.number().int().optional(),
+});
+
+export const adminSubscriptionRowSchema = customerSubscriptionSchema.extend({
+  branchName: z.string().nullable(),
+  planPriceGhs: z.number(),
+});
+
+export const adminSubscriptionDetailSchema = z.object({
+  subscription: adminSubscriptionRowSchema.extend({
+    note: z.string().nullable(),
+    email: z.string().nullable(),
+  }),
+  paymentReference: z.string().nullable(),
+  usages: z.array(z.object({
+    id: uuid,
+    _id: z.string(),
+    usedAt: z.string(),
+    orderNumber: z.string(),
+    loadsUsed: z.number(),
+    loadsRemainingAfter: z.number(),
+    attendantName: z.string().nullable(),
+  })),
+});
+
+export const adminSubscriptionGrantSchema = z.object({
+  planId: uuid,
+  customerName: z.string().trim().min(2).max(255),
+  phoneNumber: z.string().trim().min(7).max(20),
+  purchaseBranchId: uuid.optional(),
+  note: z.string().trim().max(1000).optional(),
+});
+
+export const adminSubscriptionAdjustLoadsSchema = z.object({
+  delta: z.number().int().min(-10000).max(10000).refine((value) => value !== 0),
+  reason: z.string().trim().min(3).max(500),
+});
+
+export const adminSubscriptionCancelSchema = z.object({
+  reason: z.string().trim().min(3).max(500),
+});
+
 export const subscriptionPlansQuerySchema = z.object({ branchId: uuid.optional() });
 
 export const createSubscriptionPlanSchema = z.object({

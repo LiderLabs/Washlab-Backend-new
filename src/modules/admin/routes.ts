@@ -35,6 +35,8 @@ import {
   adminListCustomersQuerySchema,
   adminListOrdersQuerySchema,
   adminLoyaltyStatsDtoSchema,
+  adminLoyaltyCustomerDtoSchema,
+  adminLoyaltyCustomersQuerySchema,
   adminLoyaltyTransactionDtoSchema,
   adminMaintenanceTicketDtoSchema,
   adminNotificationDtoSchema,
@@ -1135,6 +1137,25 @@ export async function adminRoutes(app: FastifyInstance) {
 
   // ---------- 11. Admin Loyalty & Vouchers ----------
   server.get(
+    "/loyalty/customers",
+    {
+      ...baseAdmin,
+      schema: {
+        tags: ["Admin Loyalty"],
+        summary: "List loyalty customer balances and earned/redeemed totals",
+        security,
+        querystring: adminLoyaltyCustomersQuerySchema,
+        response: { 200: z.array(adminLoyaltyCustomerDtoSchema) },
+      },
+    },
+    async (request, reply) => {
+      const result = await adminLoyaltyService.listLoyaltyCustomers(request.query);
+      reply.header("X-Total-Count", result.total);
+      return result.items;
+    }
+  );
+
+  server.get(
     "/loyalty/stats",
     {
       ...baseAdmin,
@@ -1523,6 +1544,21 @@ export async function adminRoutes(app: FastifyInstance) {
       },
     },
     async (request) => adminOperationsService.markAllNotificationsRead(request.user!)
+  );
+
+  server.patch(
+    "/notifications/:id/read",
+    {
+      ...baseAdmin,
+      schema: {
+        tags: ["Admin Notifications"],
+        summary: "Mark a notification as read",
+        security,
+        params: idParam,
+        response: successResponse,
+      },
+    },
+    async (request) => adminOperationsService.markNotificationRead(request.params.id)
   );
 
   server.delete(
