@@ -1,6 +1,6 @@
 {
   "buildCommand": "npm run build",
   "regions": [
-    "dub1"
+    "fra1"
   ]
 }
