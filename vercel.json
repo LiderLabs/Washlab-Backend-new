@@ -1,0 +1,7 @@
+{
+  "buildCommand": "npm run build",
+  "outputDirectory": "public",
+  "rewrites": [{ "source": "/(.*)", "destination": "/api" }],
+  "regions": ["dub1"],
+  "functions": { "api/index.js": { "maxDuration": 300 } }
+}

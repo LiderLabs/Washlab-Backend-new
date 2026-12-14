@@ -8,6 +8,7 @@ const queryClient = postgres(config.DATABASE_URL, {
   max: config.DB_MAX_CONNECTIONS,
   idle_timeout: 20,
   connect_timeout: 10,
+  prepare: false,
 });
 
 export const db = drizzle(queryClient, { schema });
@@ -15,10 +16,11 @@ export const db = drizzle(queryClient, { schema });
 // Optional read replica connection
 const replicaClient = config.DATABASE_READ_REPLICA_URL
   ? postgres(config.DATABASE_READ_REPLICA_URL, {
-      max: config.DB_MAX_CONNECTIONS,
-      idle_timeout: 20,
-      connect_timeout: 10,
-    })
+    max: config.DB_MAX_CONNECTIONS,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    prepare: false,
+  })
   : queryClient;
 
 export const dbRead = drizzle(replicaClient, { schema });
