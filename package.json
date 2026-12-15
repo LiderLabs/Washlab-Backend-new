@@ -17,6 +17,9 @@
   },
   "license": "ISC",
   "type": "module",
+  "overrides": {
+    "content-disposition": "0.5.4"
+  },
   "dependencies": {
     "@clerk/backend": "^3.26.4",
     "@fastify/cors": "^11.3.1",
