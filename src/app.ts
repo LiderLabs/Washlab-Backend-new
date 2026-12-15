@@ -206,7 +206,11 @@ function getApp() {
     await initRealtime();
     await app.ready();
     return app;
-  })();
+  })().catch((err) => {
+    // Don't cache a failed start: a warm instance would otherwise return the same error on every request forever.
+    appPromise = undefined;
+    throw err;
+  });
   return appPromise;
 }
 
