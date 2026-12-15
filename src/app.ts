@@ -31,6 +31,9 @@ import { config } from "./platform/config/index.js";
 import { authenticate } from "./platform/auth/index.js";
 import { authenticateStation, STATION_TOKEN_HEADER } from "./platform/auth/station.js";
 import { ForbiddenError } from "./platform/errors/index.js";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { initRealtime } from "./platform/realtime/index.js";
+
 
 export async function buildApp() {
   const app = fastify({
@@ -193,4 +196,21 @@ export async function buildApp() {
   await app.register(stationEnrollmentRoutes, { prefix: "/v1/station/enrollment" });
 
   return app;
+}
+
+let appPromise: Promise<Awaited<ReturnType<typeof buildApp>>> | undefined;
+
+function getApp() {
+  appPromise ??= (async () => {
+    const app = await buildApp();
+    await initRealtime();
+    await app.ready();
+    return app;
+  })();
+  return appPromise;
+}
+
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  const app = await getApp();
+  app.server.emit("request", req, res);
 }
