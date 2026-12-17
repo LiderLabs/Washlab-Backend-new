@@ -35,6 +35,22 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { initRealtime } from "./platform/realtime/index.js";
 
 
+// Always allowed, even if CORS_ORIGINS is missing or malformed on the host.
+const DEFAULT_CORS_ORIGINS = [
+  "https://washlab-admin-postgress.vercel.app",
+  "https://washlab-attendant-postgress.vercel.app",
+  "https://washlab-customer-postgress.vercel.app",
+];
+
+function resolveCorsOrigins(): string[] {
+  const raw = [config.CORS_ORIGINS, process.env.CORS_ORIGINS ?? ""].flat().join(",");
+  const origins = raw
+    .split(",")
+    .map((o) => o.trim().replace(/^["']+|["']+$/g, "").replace(/\/+$/, ""))
+    .filter((o) => o && o !== "*");
+  return [...new Set([...origins, ...DEFAULT_CORS_ORIGINS])];
+}
+
 export async function buildApp() {
   const app = fastify({
     loggerInstance: logger,
@@ -62,7 +78,7 @@ export async function buildApp() {
 
   // Global plugins
   await app.register(cors, {
-    origin: config.CORS_ORIGINS,
+    origin: resolveCorsOrigins(),
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     exposedHeaders: ["X-Total-Count", "X-Days-Total-Count", "X-Sends-Total-Count"],
