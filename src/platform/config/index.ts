@@ -12,11 +12,9 @@ const isProd = !useDevDefaults;
 // Dev-only fallbacks. In production none of these apply, so a missing value fails startup.
 const devDefaults: Record<string, string> = {
   DATABASE_URL: "postgresql://washlab_user:washlab_secret_pass@localhost:5433/washlab_db",
-  REDIS_URL: "redis://localhost:6380",
   CLERK_SECRET_KEY: "sk_test_mock_for_dev",
   CLERK_PUBLISHABLE_KEY: "pk_test_mock_for_dev",
   PAYSTACK_SECRET_KEY: "sk_test_mock_paystack_for_dev",
-  JWT_SECRET: "development_secret_station_session_jwt_key_32chars",
   CORS_ORIGINS: "http://localhost:3000,http://localhost:3001",
 };
 
@@ -33,13 +31,12 @@ const envSchema = z.object({
   DATABASE_READ_REPLICA_URL: z.string().optional(),
   DB_MAX_CONNECTIONS: z.coerce.number().default(20),
 
-  // Redis
-  REDIS_URL: z.string().min(1),
+  // Redis (optional): only powers live order/cash updates over SSE. Without it the API runs normally, minus live updates.
+  REDIS_URL: z.string().min(1).optional(),
 
   // Clerk
   CLERK_SECRET_KEY: z.string().min(1),
   CLERK_PUBLISHABLE_KEY: z.string().min(1),
-  CLERK_WEBHOOK_SECRET: isProd ? z.string().min(1) : z.string().optional(),
 
   // Payments
   PAYSTACK_SECRET_KEY: z.string().min(1),
@@ -53,7 +50,6 @@ const envSchema = z.object({
   FROM_EMAIL: z.string().default("support@washlab.app"),
 
   // Security
-  JWT_SECRET: z.string().min(32),
   CORS_ORIGINS: z
     .string()
     .min(1)

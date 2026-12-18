@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("dotenv", () => ({ default: { config: () => ({}) } }));
 
 const KEYS = [
-  "NODE_ENV", "DATABASE_URL", "REDIS_URL", "CLERK_SECRET_KEY", "CLERK_PUBLISHABLE_KEY", "CLERK_WEBHOOK_SECRET",
-  "PAYSTACK_SECRET_KEY", "JWT_SECRET", "CORS_ORIGINS", "TRUST_PROXY_HOPS",
+  "NODE_ENV", "DATABASE_URL", "REDIS_URL", "CLERK_SECRET_KEY", "CLERK_PUBLISHABLE_KEY",
+  "PAYSTACK_SECRET_KEY", "CORS_ORIGINS", "TRUST_PROXY_HOPS",
 ];
 const saved: Record<string, string | undefined> = {};
 
@@ -46,6 +46,31 @@ describe("config", () => {
       expect(config.DATABASE_URL).toContain("localhost");
       expect(config.PAYSTACK_SECRET_KEY).toContain("mock");
     }
+  });
+
+  it("production starts without REDIS_URL, JWT_SECRET or CLERK_WEBHOOK_SECRET, which are not needed", async () => {
+    Object.assign(process.env, {
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://u:p@db.example.com:5432/x",
+      CLERK_SECRET_KEY: "sk_test_x",
+      CLERK_PUBLISHABLE_KEY: "pk_test_x",
+      PAYSTACK_SECRET_KEY: "sk_test_x",
+      CORS_ORIGINS: "https://a.example.com,https://b.example.com",
+    });
+    const { config } = await load();
+    expect(config.REDIS_URL).toBeUndefined();
+    expect(config.CORS_ORIGINS).toHaveLength(2);
+  });
+
+  it("production still fails without PAYSTACK_SECRET_KEY", async () => {
+    Object.assign(process.env, {
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://u:p@db.example.com:5432/x",
+      CLERK_SECRET_KEY: "sk_test_x",
+      CLERK_PUBLISHABLE_KEY: "pk_test_x",
+      CORS_ORIGINS: "https://a.example.com",
+    });
+    await expect(load()).rejects.toThrow("Invalid application configuration");
   });
 
   it("an unknown NODE_ENV is rejected, not treated as development", async () => {

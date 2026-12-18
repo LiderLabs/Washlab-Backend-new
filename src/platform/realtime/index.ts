@@ -6,8 +6,9 @@ import { logger } from "../logger/index.js";
 // connectTimeout keeps a bad REDIS_URL from stalling a serverless cold start; maxRetriesPerRequest stops commands
 // (publish) from queueing for ages while Redis is down.
 const redisOptions = { lazyConnect: true, connectTimeout: 5000, maxRetriesPerRequest: 1 } as const;
-const redisPublisher = new Redis(config.REDIS_URL, redisOptions);
-const redisSubscriber = new Redis(config.REDIS_URL, redisOptions);
+// REDIS_URL is optional. Without it there are no Redis clients and realtime SSE stays off.
+const redisPublisher = config.REDIS_URL ? new Redis(config.REDIS_URL, redisOptions) : null;
+const redisSubscriber = config.REDIS_URL ? new Redis(config.REDIS_URL, redisOptions) : null;
 
 // Without an error listener ioredis prints "Unhandled error event" on every failed reconnect.
 let lastRedisErrorLog = 0;
@@ -18,11 +19,12 @@ const onRedisError = (err: Error) => {
     logger.warn({ err }, "Redis error (realtime events may be unavailable)");
   }
 };
-redisPublisher.on("error", onRedisError);
-redisSubscriber.on("error", onRedisError);
+redisPublisher?.on("error", onRedisError);
+redisSubscriber?.on("error", onRedisError);
 
 /** True when REDIS_URL points at this machine, which can never work on Vercel / in production. */
 function redisIsLocalPlaceholder(): boolean {
+  if (!config.REDIS_URL) return false;
   try {
     const host = new URL(config.REDIS_URL).hostname;
     return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
@@ -34,6 +36,11 @@ function redisIsLocalPlaceholder(): boolean {
 let realtimeEnabled = true;
 
 export async function initRealtime() {
+  if (!redisPublisher || !redisSubscriber) {
+    realtimeEnabled = false;
+    logger.info("REDIS_URL not set: realtime SSE is disabled.");
+    return;
+  }
   if (process.env.NODE_ENV === "production" && redisIsLocalPlaceholder()) {
     realtimeEnabled = false;
     logger.warn("REDIS_URL points at localhost in production: realtime SSE is disabled until a real Redis URL is set.");
@@ -54,7 +61,7 @@ export async function initRealtime() {
 export async function broadcastRealtimeEvent(channel: string, event: string, data: unknown) {
   const payload = JSON.stringify({ event, data, timestamp: new Date().toISOString() });
   try {
-    if (redisPublisher.status === "ready") {
+    if (redisPublisher?.status === "ready") {
       await redisPublisher.publish(`washlab:${channel}`, payload);
     }
   } catch (err) {
@@ -84,7 +91,7 @@ export function handleSseConnection(request: FastifyRequest, reply: FastifyReply
     reply.raw.write(":ping\n\n");
   }, 15000);
 
-  if (!realtimeEnabled) {
+  if (!realtimeEnabled || !redisSubscriber) {
     // No Redis: tell the client, keep the heartbeat so it behaves like a quiet stream, and don't open a doomed subscriber.
     reply.raw.write(`event: realtime_unavailable\ndata: ${JSON.stringify({ status: "unavailable" })}\n\n`);
     request.raw.on("close", () => clearInterval(heartbeat));

@@ -3,7 +3,7 @@
  * High-performance, scalable backend for WashLab Laundry Operations
  */
 if (process.env.NODE_ENV === "production") {
-  const required = ["DATABASE_URL", "PAYSTACK_SECRET_KEY", "JWT_SECRET"];
+  const required = ["DATABASE_URL", "PAYSTACK_SECRET_KEY"];
   const missing = required.filter((key) => !process.env[key]);
   if (missing.length > 0) {
     throw new Error(`Missing required production environment variables: ${missing.join(", ")}`);
