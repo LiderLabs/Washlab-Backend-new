@@ -28,6 +28,8 @@ const BATCH_SIZE = 500;
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
 const force = args.includes("--force");
+// --rehearse: run the full import against the database, constraints included, then roll everything back.
+const rehearse = args.includes("--rehearse");
 const inputArgIndex = args.findIndex((arg) => arg === "--input-dir");
 const inputDirArg = inputArgIndex >= 0 ? args[inputArgIndex + 1] : undefined;
 const inputDir = resolve(inputDirArg ?? "convex-export");
@@ -47,6 +49,40 @@ const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL must be set before running the import");
 const client = postgres(databaseUrl, { max: 1, connect_timeout: 10 });
 const db = drizzle(client, { schema });
+
+// --dry-run collects row problems and reports them together at the end. A real import still stops at the first one.
+class SkipRow extends Error {}
+type Problem = { location: string; message: string; cascade: boolean };
+const problems: Problem[] = [];
+const failedIds = new Set<string>();
+
+function rowProblem(location: string, error: unknown, legacyId?: unknown): void {
+  if (!dryRun) throw new Error(`${location}: ${String(error)}`);
+  const message = String(error).replace(/^Error: /, "");
+  const ref = /Convex ID '([^']+)'/.exec(message)?.[1];
+  problems.push({ location, message, cascade: ref !== undefined && failedIds.has(ref) });
+  if (typeof legacyId === "string") failedIds.add(legacyId);
+}
+
+function printProblems(): void {
+  if (problems.length === 0) {
+    console.log("\nDRY RUN passed: no row problems found.");
+    return;
+  }
+  const roots = problems.filter((p) => !p.cascade);
+  const groups = new Map<string, string[]>();
+  for (const p of roots) {
+    const file = p.location.split(":")[0];
+    const key = `${file}  ${p.message}`;
+    groups.set(key, [...(groups.get(key) ?? []), p.location]);
+  }
+  console.log(`\nDRY RUN found ${problems.length} problems: ${roots.length} direct, ${problems.length - roots.length} knock-on (rows that point at a row already failing).`);
+  for (const [key, locations] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
+    console.log(`\n[${locations.length}] ${key}`);
+    console.log(`    ${locations.slice(0, 5).join("\n    ")}${locations.length > 5 ? `\n    ...and ${locations.length - 5} more` : ""}`);
+  }
+  process.exitCode = 1;
+}
 
 function sourceId(doc: ConvexDoc): string {
   const id = doc._id;
@@ -211,7 +247,10 @@ const seenPhones = new Map<string, string>();
 function customerPhone(doc: ConvexDoc, legacyConvexId: string): string {
   const phone = normalizePhone(requiredString(doc, "phoneNumber"));
   if (!/^\+233\d{9}$/.test(phone)) {
-    throw new Error(`Phone number '${String(doc.phoneNumber)}' does not normalize to a valid Ghana number (${phone})`);
+    // Keep the account (Clerk link, history) under a unique placeholder that can never match a real lookup.
+    const placeholder = `invalid-${legacyConvexId}`.slice(0, 32);
+    console.log(`  customer ${legacyConvexId} has an invalid phone number, importing as ${placeholder}`);
+    return placeholder;
   }
   if (!booleanValue(doc, "isDeleted")) {
     const other = seenPhones.get(phone);
@@ -268,7 +307,11 @@ async function runStage<T extends LegacyRow>(
       sourceCount += 1;
       if (chunk.length === BATCH_SIZE) await flush();
     } catch (error) {
-      throw new Error(`${fileName}:${line} (_id=${String(doc._id)}): ${String(error)}`);
+      if ((error as any)?.cause) throw error; if (error instanceof SkipRow) {
+        console.log(`  skipped ${fileName}:${line}: ${error.message}`);
+        continue;
+      }
+      rowProblem(`${fileName}:${line} (_id=${String(doc._id)})`, error, doc._id);
     }
   }
   await flush();
@@ -282,9 +325,51 @@ function pinWithSourceFields(doc: ConvexDoc, hashKey: string, saltKey: string): 
   return legacyPinHash(optionalString(doc, hashKey), optionalString(doc, saltKey));
 }
 
+// Rows the database itself rejects. A bad batch is split until the bad rows are isolated, so one run reports all of
+// them. If there are any, the whole import is rolled back.
+const dbProblems = new Map<string, { count: number; examples: string[] }>();
+
 async function insertRows<T>(rows: T[], write: (values: T[]) => Promise<unknown[]>): Promise<number> {
-  const inserted = await write(rows);
-  return inserted.length;
+  await client`SAVEPOINT import_batch`;
+  try {
+    const inserted = await write(rows);
+    await client`RELEASE SAVEPOINT import_batch`;
+    return inserted.length;
+  } catch (error) {
+    const cause = (error as { cause?: { code?: string; message: string; detail?: string } }).cause;
+    if (!cause?.code || !/^(22|23)/.test(cause.code)) throw error;
+    await client`ROLLBACK TO SAVEPOINT import_batch`;
+    await client`RELEASE SAVEPOINT import_batch`;
+    if (rows.length === 1) {
+      const group = dbProblems.get(cause.message) ?? { count: 0, examples: [] };
+      group.count += 1;
+      if (cause.detail?.startsWith("Key") && group.examples.length < 3) group.examples.push(cause.detail);
+      dbProblems.set(cause.message, group);
+      return 0;
+    }
+    const middle = Math.ceil(rows.length / 2);
+    return (await insertRows(rows.slice(0, middle), write)) + (await insertRows(rows.slice(middle), write));
+  }
+}
+
+// Convex let several open orders share a bag number; Postgres allows one per branch. The newest open order keeps it.
+async function findBagOwners(): Promise<Map<string, { id: string; at: number }>> {
+  const owners = new Map<string, { id: string; at: number }>();
+  for await (const { doc } of readJsonl("orders.jsonl")) {
+    const key = openBagKey(doc);
+    if (!key) continue;
+    const at = Number(doc.createdAt ?? doc._creationTime ?? 0);
+    const current = owners.get(key);
+    if (!current || at >= current.at) owners.set(key, { id: sourceId(doc), at });
+  }
+  return owners;
+}
+
+function openBagKey(doc: ConvexDoc): string | null {
+  const bag = doc.bagCardNumber;
+  if (typeof bag !== "string" || !bag || doc.isDeleted === true) return null;
+  if (["completed", "cancelled", "delivered"].includes(String(doc.status))) return null;
+  return `${String(doc.branchId)}|${bag}`;
 }
 
 async function ensureGuestCustomers(
@@ -312,7 +397,8 @@ async function ensureGuestCustomers(
     if (customerRef && customerIds.has(customerRef)) continue;
     const rawPhone = optionalString(doc, "customerPhoneNumber");
     if (!rawPhone) {
-      throw new Error(`${orderFile}:${line}: order without a customer mapping has no customerPhoneNumber`);
+      rowProblem(`${orderFile}:${line}`, "order without a customer mapping has no customerPhoneNumber");
+      continue;
     }
     const phone = normalizePhone(rawPhone);
     if (phoneIds.has(phone)) continue;
@@ -481,6 +567,10 @@ async function main(): Promise<void> {
     ids.branchServices,
     (doc) => {
       const legacyConvexId = sourceId(doc);
+      const branchRef = value(doc, "branchId");
+      if (typeof branchRef === "string" && !ids.branches.has(branchRef)) {
+        throw new SkipRow(`service belongs to deleted branch ${branchRef}`);
+      }
       const createdAt = timestampValue(doc, "createdAt", new Date()) ?? new Date();
       return {
         id: newRowId(legacyConvexId, ids.branchServices),
@@ -574,10 +664,14 @@ async function main(): Promise<void> {
     async (rows) => {
       const branchAccess = rows.flatMap((row) => {
         const docBranches = sourceDocBranches.get(row.legacyConvexId) ?? [];
-        return docBranches.map((branchId) => ({
-          attendantId: row.id,
-          branchId: requiredMapId(ids.branches, branchId, "attendant branch access"),
-        }));
+        return docBranches.flatMap((branchId) => {
+          try {
+            return [{ attendantId: row.id, branchId: requiredMapId(ids.branches, branchId, "attendant branch access") }];
+          } catch (error) {
+            rowProblem(`attendants.jsonl (_id=${row.legacyConvexId})`, error);
+            return [];
+          }
+        });
       });
       if (!dryRun && branchAccess.length > 0) {
         await db.insert(attendantBranches).values(branchAccess).onConflictDoNothing();
@@ -712,6 +806,9 @@ async function main(): Promise<void> {
     )
   );
 
+  const bagOwners = await findBagOwners();
+  let bagsCleared = 0;
+
   await runStage(
     "Orders",
     "orders.jsonl",
@@ -792,6 +889,12 @@ async function main(): Promise<void> {
         createdAt,
         updatedAt: timestampValue(doc, "updatedAt", createdAt) ?? createdAt,
       };
+      const bagKey = openBagKey(doc);
+      if (bagKey && bagOwners.get(bagKey)?.id !== legacyConvexId) {
+        row.notes = [row.notes, `[import] bag ${row.bagNumber} is on a newer open order`].filter(Boolean).join("\n");
+        row.bagNumber = null;
+        bagsCleared += 1;
+      }
       orderByLegacyId.set(legacyConvexId, { customerId, branchId });
       return row;
     },
@@ -799,6 +902,8 @@ async function main(): Promise<void> {
       db.insert(orders).values(values).onConflictDoNothing({ target: orders.legacyConvexId }).returning({ id: orders.id })
     )
   );
+
+  if (bagsCleared > 0) console.log(`  ${bagsCleared} older open orders shared a bag number with a newer one; bag cleared and noted on the order`);
 
   await runStage(
     "Subscription usages",
@@ -861,7 +966,8 @@ async function main(): Promise<void> {
         currency: optionalString(doc, "currency") ?? "GHS",
         method,
         status,
-        gatewayReference: null,
+        // Paid MoMo/card rows need a reference (chk_gateway_payment_has_reference); Convex rows don't have one.
+        gatewayReference: status === "paid" && method !== "cash" ? `LEGACY-PAY-${legacyConvexId}` : null,
         gatewayTransactionId: optionalString(doc, "gatewayTransactionId"),
         processedByAttendantId: optionalMapId(ids.attendants, value(doc, "processedBy"), "payment attendant"),
         metadata: optionalString(doc, "gatewayResponse") ? { legacyGatewayResponse: optionalString(doc, "gatewayResponse") } : null,
@@ -978,6 +1084,9 @@ async function main(): Promise<void> {
     )
   );
 
+  // One loyalty row per (order, reason) is allowed. A repeat is kept as history, just not linked to the order.
+  const seenAwards = new Set<string>();
+
   await runStage(
     "Loyalty transactions",
     "loyaltyTransactions.jsonl",
@@ -988,14 +1097,25 @@ async function main(): Promise<void> {
       const points = numberValue(doc, "points");
       const pointsDelta = type === "redeemed" || type === "expired" ? -Math.abs(points) : points;
       const createdAt = timestampValue(doc, "createdAt", new Date()) ?? new Date();
+      const reason = (optionalString(doc, "description") ?? type).slice(0, 64);
+      let orderId = optionalMapId(ids.orders, value(doc, "orderId"), "loyalty order");
+      if (orderId) {
+        const key = `${orderId}|${reason}`;
+        if (seenAwards.has(key)) {
+          console.log(`  loyalty row ${legacyConvexId} repeats an earlier one for the same order; kept without the order link`);
+          orderId = null;
+        } else {
+          seenAwards.add(key);
+        }
+      }
       return {
         id: newRowId(legacyConvexId, ids.loyaltyLedger),
         legacyConvexId,
         customerId: requiredMapId(ids.customers, value(doc, "customerId"), "loyalty customer"),
-        orderId: optionalMapId(ids.orders, value(doc, "orderId"), "loyalty order"),
+        orderId,
         pointsDelta,
         balanceAfter: numberValue(doc, "balanceAfter"),
-        reason: (optionalString(doc, "description") ?? type).slice(0, 64),
+        reason,
         description: optionalString(doc, "description"),
         createdAt,
       };
@@ -1014,7 +1134,7 @@ async function main(): Promise<void> {
       }
       snapshotCount += 1;
     } catch (error) {
-      throw new Error(`loyaltyPoints.jsonl:${line}: ${String(error)}`);
+      rowProblem(`loyaltyPoints.jsonl:${line}`, error);
     }
   }
   console.log(`${dryRun ? "DRY RUN " : ""}Loyalty balances: ${snapshotCount} customer snapshots`);
@@ -1068,8 +1188,14 @@ async function main(): Promise<void> {
         id: newRowId(legacyConvexId, ids.voucherUsages),
         legacyConvexId,
         voucherId: requiredMapId(ids.vouchers, value(doc, "voucherId"), "voucher usage voucher"),
-        customerId: optionalMapId(ids.customers, value(doc, "customerId"), "voucher usage customer"),
-        orderId: requiredMapId(ids.orders, value(doc, "orderId"), "voucher usage order"),
+        // The customer may have been deleted in Convex; the order already knows who it belongs to.
+        customerId:
+          ids.customers.get(optionalString(doc, "customerId") ?? "") ??
+          orderByLegacyId.get(optionalString(doc, "orderId") ?? "")?.customerId ??
+          null,
+        orderId: ids.orders.get(String(value(doc, "orderId"))) ?? (() => {
+          throw new SkipRow("voucher usage for an order that no longer exists");
+        })(),
         discountAppliedPesewas: pesewas(doc, "discountAmount"),
         usedAt: timestampValue(doc, "usedAt", new Date()) ?? new Date(),
       };
@@ -1078,6 +1204,8 @@ async function main(): Promise<void> {
       db.insert(voucherUsages).values(values).onConflictDoNothing({ target: voucherUsages.legacyConvexId }).returning({ id: voucherUsages.id })
     )
   );
+
+  if (dryRun) printProblems();
 }
 
 const orderByLegacyId = new Map<string, { customerId: string; branchId: string }>();
@@ -1086,9 +1214,38 @@ async function close(): Promise<void> {
   await client.end({ timeout: 5 });
 }
 
-main()
+async function run(): Promise<void> {
+  if (dryRun) return main();
+  // One transaction for the whole import: it either all lands or none of it does.
+  await client`BEGIN`;
+  try {
+    await main();
+    if (dbProblems.size > 0) {
+      await client`ROLLBACK`;
+      console.log("\nThe database rejected some rows. Nothing was saved.");
+      for (const [message, { count, examples }] of dbProblems) {
+        console.log(`\n[${count}] ${message}`);
+        for (const example of examples) console.log(`    ${example}`);
+      }
+      process.exitCode = 1;
+    } else if (rehearse) {
+      await client`ROLLBACK`;
+      console.log("\nREHEARSAL passed: the full import works. Rolled back, nothing was saved.");
+    } else {
+      await client`COMMIT`;
+      console.log("\nImport committed.");
+    }
+  } catch (error) {
+    await client`ROLLBACK`;
+    throw error;
+  }
+}
+
+run()
   .catch((error: unknown) => {
-    console.error("Convex import failed:", error);
+    // Drizzle's message includes the whole batch with customer data, so print just the database's reason.
+    const cause = (error as { cause?: { message?: string; detail?: string } }).cause;
+    console.error("Convex import failed, nothing was saved:", cause?.message ? `${cause.message}${cause.detail ? `\n${cause.detail}` : ""}` : error);
     process.exitCode = 1;
   })
   .finally(close);
